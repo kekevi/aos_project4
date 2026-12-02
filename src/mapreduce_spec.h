@@ -16,7 +16,7 @@ struct MapReduceSpec {
 	std::vector<string> input_files;
 	string output_dir;
 	unsigned int n_output_files;
-	unsigned int map_kilobytes;
+	size_t map_kilobytes;
 	string user_id;
 };
 
