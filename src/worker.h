@@ -40,12 +40,18 @@ bool Worker::run() {
 	Outline: worker pulls from master model
 
 	1. start grpc client and bind to master (NOTE: assume fixed localhost:port for master)
-	2. start state machine / loop
+	2. start state machine loop:
 	3. response = master.GetTask
 	    a. response.task_type is none? ==> sleep T ms
-		b. response.task_type is 
-
+		b. response.task_type is map or reduce task? ==> new thread with map()/reduce() with response.args
+	4. worker's main thread:
+	    - routinely calls master.NotifyProgress (if thread is still up and running)
+		- handles timeout logic for killing child thread if it takes too long
 	*/
+
+	// TODO: setup 
+
+	
 
 	/*  Below 5 lines are just examples of how you will call map and reduce
 		Remove them once you start writing your own logic */ 
