@@ -39,7 +39,7 @@ message NotifyProgressResponse {
 }
 
 message WorkerInfo {
-  string name = 1; // likely the worker's host:port
+  string id = 1; // due to the pull model, only
 }
 
 message Task {

@@ -24,7 +24,7 @@ class Worker {
 /* CS6210_TASK: ip_addr_port is the only information you get when started.
 	You can populate your other class data members here if you want */
 Worker::Worker(std::string ip_addr_port) {
-
+	std::cout << "Worker started on " << ip_addr_port << ".\n";
 }
 
 extern std::shared_ptr<BaseMapper> get_mapper_from_task_factory(const std::string& user_id);
@@ -36,6 +36,17 @@ extern std::shared_ptr<BaseReducer> get_reducer_from_task_factory(const std::str
 	BaseReduer's member BaseReducerInternal impl_ directly, 
 	so you can manipulate them however you want when running map/reduce tasks*/
 bool Worker::run() {
+	/*
+	Outline: worker pulls from master model
+
+	1. start grpc client and bind to master (NOTE: assume fixed localhost:port for master)
+	2. start state machine / loop
+	3. response = master.GetTask
+	    a. response.task_type is none? ==> sleep T ms
+		b. response.task_type is 
+
+	*/
+
 	/*  Below 5 lines are just examples of how you will call map and reduce
 		Remove them once you start writing your own logic */ 
 	std::cout << "worker.run(), I 'm not ready yet" <<std::endl;
