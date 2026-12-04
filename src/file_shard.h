@@ -8,6 +8,7 @@
 using std::string;
 namespace fs = std::filesystem;
 
+size_t find_newline_before(const size_t bytes, const string& file, const size_t start_offset);
 
 /* CS6210_TASK: Create your own data structure here, where you can hold information about file splits,
      that your master would use for its own bookkeeping and to convey the tasks to the workers for mapping */

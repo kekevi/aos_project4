@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 #include <iostream>
 #include <fstream>
 #include <stdexcept>
@@ -8,6 +9,10 @@
 
 using std::string;
 namespace fs = std::filesystem;
+
+static string trim(const string s);
+static bool split(const string& input, const string& sub, string* segment, string* remainder);
+static std::vector<string> comma_split(const string& input);
 
 /* CS6210_TASK: Create your data structure here for storing spec from the config file */
 struct MapReduceSpec {

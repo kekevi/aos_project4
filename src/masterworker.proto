@@ -16,12 +16,12 @@ message GetTaskResponse {
 
 message NotifyProgressRequest {
   enum Progress {
-    PROGRESS_UNSPECIFIED = 1;
+    PROGRESS_UNSPECIFIED = 0;
     // below is likely unused as not necessary for the project
-    PROGRESS_WORKING = 2;
-    PROGRESS_WAITING = 3;
-    PROGRESS_ABORTING = 4;
-    PROGRESS_TERMINATED = 5;
+    PROGRESS_WORKING = 1;
+    PROGRESS_WAITING = 2;
+    PROGRESS_ABORTING = 3;
+    PROGRESS_TERMINATED = 4;
   }
 
   WorkerInfo info = 1;
@@ -31,8 +31,8 @@ message NotifyProgressRequest {
 message NotifyProgressResponse {
   enum Action {
     ACTION_UNSPECIFIED = 0;
-    ACTION_CONTINUE = 1;    // worker should continue doing the task
-    ACTION_STOP = 2;        // worker should stop doing the task
+    ACTION_CONTINUE = 1; // worker should continue doing the task
+    ACTION_STOP = 2; // worker should stop doing the task
   }
 
   Action action = 1;
@@ -44,9 +44,10 @@ message WorkerInfo {
 
 message Task {
   enum TaskType {
-    TASK_TYPE_NONE = 0;   // no task available, worker should ask later
-    TASK_TYPE_MAP = 1;
-    TASK_TYPE_REDUCE = 2;
+    TASK_TYPE_UNSPECIFIED = 0;
+    TASK_TYPE_NONE = 1; // no task available, worker should ask later
+    TASK_TYPE_MAP = 2;
+    TASK_TYPE_REDUCE = 3;
   }
   int64 id = 1;
   TaskType task_type = 2;
