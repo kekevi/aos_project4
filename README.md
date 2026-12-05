@@ -12,3 +12,16 @@ at a minimum include:
 - any external resources you used
 
 And anything to tell the TAs.
+
+## Overview
+
+## Execution Flow
+
+## Design Decisions
+
+## Testing
+
+## External Resources
+
+- gRPC Examples
+- Gemini Chat 
