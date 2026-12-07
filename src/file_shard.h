@@ -8,7 +8,7 @@
 using std::string;
 namespace fs = std::filesystem;
 
-size_t find_newline_before(const size_t bytes, const string& file, const size_t start_offset);
+static size_t find_newline_before(const size_t bytes, const string& file, const size_t start_offset);
 
 /* CS6210_TASK: Create your own data structure here, where you can hold information about file splits,
      that your master would use for its own bookkeeping and to convey the tasks to the workers for mapping */
@@ -20,6 +20,13 @@ struct FileShard {
 
 
 /* CS6210_TASK: Create fileshards from the list of input files, map_kilobytes etc. using mr_spec you populated  */ 
+/**
+ * shard_files breaks a list of files into multiple file shards. A single file can only be broken
+ * into multiple shard, and no shard can span multiple files. 
+ * 
+ * TODO: ensure shard boundaries are aligned to newlines, s.t. consecutive shards of the same
+ * file must span across different lines of the full file
+ */
 inline bool shard_files(const MapReduceSpec& mr_spec, std::vector<FileShard>& fileShards) {
      auto& input_files = mr_spec.input_files;
      // auto& output_dir = mr_spec.output_dir; // not needed unless we need tmp locations
@@ -59,7 +66,7 @@ inline bool shard_files(const MapReduceSpec& mr_spec, std::vector<FileShard>& fi
  *             start        +bytes
  * ```
  */
-size_t find_newline_before(const size_t bytes, const string& file, const size_t start_offset) {
+static size_t find_newline_before(const size_t bytes, const string& file, const size_t start_offset) {
      const size_t file_size = fs::file_size(file);
      // ensure slice would be in file
      if (start_offset > file_size) {

@@ -1,3 +1,6 @@
+# Make build files
+bin/
+
 # CMake build directories & artifacts
 build/
 cmake-build-*/

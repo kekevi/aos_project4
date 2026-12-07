@@ -3,6 +3,9 @@
 #include <grpcpp/grpcpp.h>
 #include <stdexcept>
 #include <chrono>
+#include <thread>
+#include <random>
+#include <functional>
 #include <mr_task_factory.h>
 #include "mr_tasks.h"
 #include "masterworker.pb.h"
@@ -10,6 +13,7 @@
 #include "constants.h"
 
 using masterworker::MasterService;
+static inline void random_sleep_ms(unsigned long min_ms, unsigned long max_ms);
 
 class MasterClient {
 	public:
@@ -92,6 +96,16 @@ class Worker {
 		/* NOW you can add below, data members and member functions as per the need of your implementation*/
 		std::string worker_id_;
 		MasterClient client_;
+		enum class Completion {
+			Running,
+			Succeeded,
+			Failed
+		};
+
+		void notify_progress(const masterworker::Task& task, const std::atomic<Completion>& complete, std::atomic<bool>& terminate);
+		std::thread spawn_execution_thread(const masterworker::Task& task, std::atomic<Completion>&complete, const std::atomic<bool>& terminate);
+		void run_map_task(const masterworker::Task& task, const std::atomic<bool>& terminate);
+		void run_reduce_task(const masterworker::Task& task, const std::atomic<bool>& terminate);
 };
 
 
@@ -123,38 +137,145 @@ bool Worker::run() {
 	    - routinely calls master.NotifyProgress (if thread is still up and running)
 		- handles timeout logic for killing child thread if it takes too long
 	*/
-
-	// TODO: setup code
 	while (true) {
 		auto task = client_.GetTask(worker_id_);
 		auto task_type = task.task_type();
 		
 		switch (task_type) {
-			case masterworker::Task_TaskType::Task_TaskType_TASK_TYPE_NONE: {
-				// TODO: sleep
+			case masterworker::Task::TASK_TYPE_NONE: {
+				random_sleep_ms(LOWER_HB_MS, UPPER_HB_MS);
 				break;
 			}
-			case masterworker::Task_TaskType::Task_TaskType_TASK_TYPE_MAP: {
-				// TODO: spawn thread to execute
-				break;
-			}
-			case masterworker::Task_TaskType::Task_TaskType_TASK_TYPE_REDUCE: {
+			case masterworker::Task::TASK_TYPE_MAP:
+			case masterworker::Task::TASK_TYPE_REDUCE: {
+				std::atomic<Completion> complete{Completion::Running};
+				std::atomic<bool> terminate{false};
+				auto thread = spawn_execution_thread(task, complete, terminate);
+				notify_progress(task, complete, terminate);
+				thread.join();
 				break;
 			}
 			default:
-				std::cerr << "Unknown TaskType of '" << task_type << "' received." << std::endl;
+				std::cerr << "Unknown TaskType of '" << task_type << "' received. Continuing..." << std::endl;
+				random_sleep_ms(LOWER_HB_MS, UPPER_HB_MS);
 				break;
 		}
 	}
+	return true; // minor todo: actually have run not inf loop
+}
 
+void Worker::notify_progress(const masterworker::Task& task, const std::atomic<Completion>& complete, std::atomic<bool>& terminate) {
+	const bool has_timeout = task.timeout_ms() > 0;
+	const auto timeout_ts = std::chrono::steady_clock::now() + std::chrono::milliseconds(task.timeout_ms());
+
+	while (complete.load(std::memory_order_acquire) == Completion::Running && !terminate.load(std::memory_order_acquire)) {
+		if (has_timeout && std::chrono::steady_clock::now() >= timeout_ts) {
+			terminate.store(true, std::memory_order_release);
+			return;
+		}
+
+		auto response = client_.NotifyProgress(worker_id_, task.id(), masterworker::NotifyProgressRequest::PROGRESS_WORKING);
+		if (response == masterworker::NotifyProgressResponse::ACTION_STOP) {
+			terminate.store(true, std::memory_order_release);
+			// optional todo: send terminated signal
+			return;
+		}
+		random_sleep_ms(LOWER_HB_MS, UPPER_HB_MS);
+	}
 	
+	if (!terminate.load(std::memory_order_acquire)) {
+		Completion completed_status = complete.load(std::memory_order_acquire);
+		masterworker::NotifyProgressResponse_Action response;
+		if (completed_status == Completion::Succeeded) {
+			response = client_.NotifyProgress(worker_id_, task.id(), masterworker::NotifyProgressRequest::PROGRESS_COMPLETED);
+		} else {
+			response = client_.NotifyProgress(worker_id_, task.id(), masterworker::NotifyProgressRequest::PROGRESS_FAILED);
+		}
+		// TODO: potential race condition between termination and completion happening at same time
+		std::cout << "Task " << task.id() << "completed with action response " << response << std::endl;
+	}
+}
 
-	/*  Below 5 lines are just examples of how you will call map and reduce
-		Remove them once you start writing your own logic */ 
-	std::cout << "worker.run(), I 'm not ready yet" <<std::endl;
-	auto mapper = get_mapper_from_task_factory("cs6210");
-	mapper->map("I m just a 'dummy', a \"dummy line\"");
+std::thread Worker::spawn_execution_thread(const masterworker::Task& task, std::atomic<Completion>&complete, const std::atomic<bool>& terminate) {
+  return std::thread([this, task = std::move(task), &complete, &terminate]() mutable {
+	bool ok = false;
+	try {
+		if (task.task_type() == masterworker::Task::TASK_TYPE_MAP) {
+		  	run_map_task(task, terminate);
+		} else if (task.task_type() == masterworker::Task::TASK_TYPE_REDUCE) {
+		  	run_reduce_task(task, terminate);
+		} else {
+			throw std::runtime_error("Attempted to execute unknown task type of " + task.task_type());
+		}
+		ok = true;
+	} catch (const std::exception& e) {
+		std::cerr << "execution thread: Failed execution: " << e.what() << std::endl;
+		complete.store(Completion::Failed, std::memory_order_release);
+	} catch (...) {
+		std::cerr << "execution thread: Unknown exception occurred" << std::endl;
+		complete.store(Completion::Failed, std::memory_order_release);
+	}
+
+    if (ok && !terminate.load(std::memory_order_acquire)) {
+      	complete.store(Completion::Succeeded, std::memory_order_release);
+    }
+  });
+}
+
+void Worker::run_map_task(const masterworker::Task& task, const std::atomic<bool>& terminate) {
+	const auto& map_args = task.map_args();
+	const int64_t map_id = map_args.map_id();
+	const int64_t n_reducers = map_args.n_reducers();
+	const std::string& intermediate_directory = map_args.intermediate_directory();
+
+	auto mapper = get_mapper_from_task_factory(task.task_name());
+	if (!mapper) {
+		throw std::runtime_error("No mapper defined for name '" + task.task_name() + "'");
+	}
+
+	BaseMapperInternal base_mapper(map_id, n_reducers, intermediate_directory);
+	mapper->impl_ = &base_mapper;
+
+	for (const auto& shard : map_args.file_shards()) {
+		if (terminate.load(std::memory_order_acquire)) {
+			break; 
+		}
+
+		std::ifstream file(shard.path(), std::ios::in | std::ios::binary);
+		if (!file.is_open()) {
+			throw std::runtime_error("Failed to open shard file: " + shard.path());
+		}
+
+		if (shard.start() > 0) {
+			file.seekg(shard.start(), std::ios::beg);
+		}
+
+		std::string line;
+		while (std::getline(file, line)) {
+			if (!line.empty() && line.back() == '\r') { // handle \r\n case, assuming file_shard.h did not
+				line.pop_back();
+			}
+			mapper->map(line);
+		}
+	}
+
+	if (!terminate.load(std::memory_order_acquire)) {
+		base_mapper.flush();
+	}
+	mapper->impl_ = nullptr;
+}
+
+void Worker::run_reduce_task(const masterworker::Task& task, const std::atomic<bool>& terminate) {
 	auto reducer = get_reducer_from_task_factory("cs6210");
 	reducer->reduce("dummy", std::vector<std::string>({"1", "1"}));
-	return true;
+}
+
+
+/** Sleeps thread for some time between min_ms and max_ms.
+ * Jitter should help reduce contention. */
+static inline void random_sleep_ms(unsigned long min_ms, unsigned long max_ms) {
+	thread_local std::mt19937_64 rng{std::random_device{}()};
+  	std::uniform_int_distribution<unsigned long> dist(min_ms, max_ms);
+
+  	std::this_thread::sleep_for(std::chrono::milliseconds(dist(rng)));
 }

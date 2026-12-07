@@ -17,11 +17,13 @@ message GetTaskResponse {
 message NotifyProgressRequest {
   enum Progress {
     PROGRESS_UNSPECIFIED = 0;
-    // below is likely unused as not necessary for the project
     PROGRESS_WORKING = 1;
-    PROGRESS_WAITING = 2;
-    PROGRESS_ABORTING = 3;
-    PROGRESS_TERMINATED = 4;
+    PROGRESS_COMPLETED = 2;
+    PROGRESS_FAILED = 3;
+    // below is likely unused as not necessary for the project
+    PROGRESS_WAITING = 4;
+    PROGRESS_ABORTING = 5;
+    PROGRESS_TERMINATED = 6;
   }
 
   WorkerInfo info = 1;
@@ -49,7 +51,46 @@ message Task {
     TASK_TYPE_MAP = 2;
     TASK_TYPE_REDUCE = 3;
   }
-  int64 id = 1;
-  TaskType task_type = 2;
-  // TODO: arguments based on the task type
+  int64 id = 1; // unique identifier for the task
+  int64 timeout_ms = 2; // time that master expect completion by; so worker can self-end execution if time exceeded
+  string task_name = 3; // which task to execute
+  TaskType task_type = 4;
+  oneof arguments {
+    MapArgs map_args = 5;
+    ReduceArgs reduce_args = 6;
+  }
+}
+
+/*
+   goal:
+   - read shard
+   - creates intermediate files `m{map_id}_r{0..n_reducers-1}`
+
+   NOTE: resiliency could be improved by adding task_id to the intermediate file name
+*/
+message MapArgs {
+  uint64 map_id = 1;
+  uint64 n_reducers = 2;
+  string intermediate_directory = 3;
+  repeated FileShard file_shards = 4;
+}
+
+/*
+   goal:
+   - read intermediate files `m{0..n_shards-1}_r{reduce_id}`
+   - create output file `{reduce_id}`
+
+   NOTE: resiliency could be improved by adding a list of all intermediate files instead
+*/
+message ReduceArgs {
+  uint64 reduce_id = 1;
+  uint64 n_shards = 2;
+  string out_directory = 3;
+}
+
+// TODO: ensure there are no off-by-1 errors
+message FileShard {
+  string path = 1;
+  int64 start = 2;
+  int64 end = 3;
 }

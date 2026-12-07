@@ -7,3 +7,5 @@
 #include <string_view>
 
 inline constexpr std::string_view MASTER_HOST = "localhost:8000";
+inline constexpr unsigned long LOWER_HB_MS = 500;
+inline constexpr unsigned long UPPER_HB_MS = 750;
