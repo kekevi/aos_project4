@@ -74,12 +74,49 @@ class Master {
 					3c. if COMPLETED --> remove task from assigned
 					3d. if FAILED --> re-enque task into tasks + log
 					*/
+					masterworker::NotifyProgressResponse::Action action = masterworker::NotifyProgressResponse::ACTION_CONTINUE;
+					grpc::Status status = grpc::Status::OK;
+
+					TaskId task_id = request->task_id();
 					auto worker_id = request->info().id();
+					auto progress_type = request->progress();
 					{
 						std::lock_guard<std::mutex> lock(master_.mtx_);
-						if (master_.assigned_tasks)
+						if (!master_.assigned_tasks.count(task_id)) {
+							action = masterworker::NotifyProgressResponse::ACTION_STOP;
+							status = grpc::Status::INVALID_ARGUMENT;
+						}
+						auto& assigned_task = master_.assigned_tasks[task_id];
+						if (assigned_task.worker_id != worker_id) {
+							std::cerr << "Worker " << worker_id << " attempted to update a task not assigned to them." << std::endl;
+							action = masterworker::NotifyProgressResponse::ACTION_STOP;
+							status = grpc::Status::INVALID_ARGUMENT;
+						}
+
+						switch (progress_type) {
+							case masterworker::NotifyProgressRequest::PROGRESS_UNSPECIFIED: {
+								std::cerr << "Warning: worker " << worker_id << " passed unspecified progress" << std::endl;
+								break;
+							}
+							case masterworker::NotifyProgressRequest::PROGRESS_WORKING: {
+								assigned_task.progress_by = TaskContext::next_progress_ts();
+								break;
+							}
+							case masterworker::NotifyProgressRequest::PROGRESS_COMPLETED: {
+								master_.assigned_tasks.erase(task_id);
+								break;
+							}
+							case masterworker::NotifyProgressRequest::PROGRESS_FAILED: {
+								master_.requeue_task(task_id);
+								break;
+							}
+							default: {
+								std::cerr << "Worker " << worker_id << " passed unknown progress " << progress_type << std::endl;
+								status = grpc::Status::UNIMPLEMENTED;
+							}
+						}
 					}
-					return grpc::Status::OK;
+					return status;
 				}
 			private:
 				masterworker::Task NoneTask() {
