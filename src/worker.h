@@ -111,9 +111,8 @@ class Worker {
 
 /* CS6210_TASK: ip_addr_port is the only information you get when started.
 	You can populate your other class data members here if you want */
-Worker::Worker(std::string ip_addr_port): client_(ip_addr_port) {
+Worker::Worker(std::string ip_addr_port): worker_id_(ip_addr_port), client_(std::string(MASTER_HOST)) {
 	std::cout << "Worker started on " << ip_addr_port << ".\n";
-	worker_id_ = ip_addr_port;
 }
 
 extern std::shared_ptr<BaseMapper> get_mapper_from_task_factory(const std::string& user_id);
