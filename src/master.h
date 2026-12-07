@@ -16,10 +16,14 @@ typedef int64_t TaskId; // apparently `using` is actual cpp
 struct TaskContext {
 	TaskId task_id;
 	std::string worker_id;
-	std::chrono::steady_clock::time_point timeout_ts;
 	masterworker::Task task;
+	std::chrono::steady_clock::time_point progress_by; // ts when progress must be refreshed by
 
-	TaskContext(TaskId task_id, std::string worker_id, std::chrono::steady_clock::time_point initial_ts, masterworker::Task task) : task_id(task_id), worker_id(worker_id), timeout_ts(initial_ts), task(task) {}
+	TaskContext(TaskId task_id, std::string worker_id, masterworker::Task task) : task_id(task_id), worker_id(worker_id), task(task), progress_by(next_progress_ts()) {}
+	TaskContext(TaskId task_id, std::string worker_id, masterworker::Task task, std::chrono::steady_clock::time_point initial_exp) : task_id(task_id), worker_id(worker_id), task(task), progress_by(initial_exp) {}
+	static std::chrono::steady_clock::time_point next_progress_ts() {
+		return std::chrono::steady_clock::now() + std::chrono::milliseconds(PROGRESS_PERIOD);
+	}
 };
 
 /* CS6210_TASK: Handle all the bookkeeping that Master is supposed to do.
@@ -53,7 +57,7 @@ class Master {
 							auto kv = master_.tasks.extract(master_.tasks.begin());
 							auto task_id = kv.key();
 							task = kv.mapped();
-							master_.assigned_tasks[task_id] = TaskContext(task_id, worker_id, , task);
+							master_.assigned_tasks[task_id] = TaskContext(task_id, worker_id, task);
 						}
 					}
 					*response->mutable_task() = task;
@@ -62,8 +66,19 @@ class Master {
 
   				grpc::Status NotifyProgress(grpc::ServerContext* context, const masterworker::NotifyProgressRequest* request, masterworker::NotifyProgressResponse* response) override {
 					/* outline:
-					
+					1. check if the task_id is in assigned_tasks
+					2a. if not, return ACTION_STOP (as task should not be continued)
+					2b. if so, check the progress type
+					3a. if UNSPECIFIED --> ignore + log
+					3b. if WORKING --> update progress_by
+					3c. if COMPLETED --> remove task from assigned
+					3d. if FAILED --> re-enque task into tasks + log
 					*/
+					auto worker_id = request->info().id();
+					{
+						std::lock_guard<std::mutex> lock(master_.mtx_);
+						if (master_.assigned_tasks)
+					}
 					return grpc::Status::OK;
 				}
 			private:
@@ -122,10 +137,12 @@ bool Master::run() {
 	/*
 	Outline:
 	1. generate map tasks
-	2. start grpc server that's in charge of managing the tasks
-	3. wait until all tasks (tasks + assigned) is empty
-	4. generate reduce tasks
-	5. wait until all tasks (tasks + assigned) is empty
+	2. spawn grpc server thread that's in charge of managing the tasks with workers
+	3. routinely tick and clean assigned_tasks / tasks NOTE: re-enquing a task must create a new task id!
+	4. continue until all tasks (tasks + assigned) is empty
+	5. generate reduce tasks
+	6. routinely tick and clean assigned_tasks / tasks NOTE: re-enquing a task must create a new task id!
+	5. continue until all tasks (tasks + assigned) is empty
 	6. done
 	*/
 	return true;
