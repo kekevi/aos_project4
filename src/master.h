@@ -3,6 +3,7 @@
 #include <queue>
 #include <chrono>
 #include <stdexcept>
+#include <random>
 #include <grpcpp/grpcpp.h>
 
 #include "mapreduce_spec.h"
@@ -14,15 +15,19 @@
 typedef int64_t TaskId; // apparently `using` is actual cpp
 
 struct TaskContext {
-	TaskId task_id;
 	std::string worker_id;
 	masterworker::Task task;
 	std::chrono::steady_clock::time_point progress_by; // ts when progress must be refreshed by
 
-	TaskContext(TaskId task_id, std::string worker_id, masterworker::Task task) : task_id(task_id), worker_id(worker_id), task(task), progress_by(next_progress_ts()) {}
-	TaskContext(TaskId task_id, std::string worker_id, masterworker::Task task, std::chrono::steady_clock::time_point initial_exp) : task_id(task_id), worker_id(worker_id), task(task), progress_by(initial_exp) {}
+	TaskContext(std::string worker_id, masterworker::Task task) : worker_id(worker_id), task(task), progress_by(next_progress_ts()) {}
+	TaskContext(std::string worker_id, masterworker::Task task, std::chrono::steady_clock::time_point initial_exp) : worker_id(worker_id), task(task), progress_by(initial_exp) {}
 	static std::chrono::steady_clock::time_point next_progress_ts() {
 		return std::chrono::steady_clock::now() + std::chrono::milliseconds(PROGRESS_PERIOD);
+	}
+	static TaskId generate_task_id() {
+		thread_local std::mt19937_64 rng{std::random_device{}()};
+  		std::uniform_int_distribution<unsigned long> dist(0, 999999999);
+		return dist(rng);
 	}
 };
 
@@ -57,7 +62,7 @@ class Master {
 							auto kv = master_.tasks.extract(master_.tasks.begin());
 							auto task_id = kv.key();
 							task = kv.mapped();
-							master_.assigned_tasks[task_id] = TaskContext(task_id, worker_id, task);
+							master_.assigned_tasks[task_id] = TaskContext(worker_id, task);
 						}
 					}
 					*response->mutable_task() = task;
@@ -84,47 +89,55 @@ class Master {
 						std::lock_guard<std::mutex> lock(master_.mtx_);
 						if (!master_.assigned_tasks.count(task_id)) {
 							action = masterworker::NotifyProgressResponse::ACTION_STOP;
-							status = grpc::Status::INVALID_ARGUMENT;
 						}
 						auto& assigned_task = master_.assigned_tasks[task_id];
 						if (assigned_task.worker_id != worker_id) {
 							std::cerr << "Worker " << worker_id << " attempted to update a task not assigned to them." << std::endl;
 							action = masterworker::NotifyProgressResponse::ACTION_STOP;
-							status = grpc::Status::INVALID_ARGUMENT;
-						}
-
-						switch (progress_type) {
-							case masterworker::NotifyProgressRequest::PROGRESS_UNSPECIFIED: {
-								std::cerr << "Warning: worker " << worker_id << " passed unspecified progress" << std::endl;
-								break;
-							}
-							case masterworker::NotifyProgressRequest::PROGRESS_WORKING: {
-								assigned_task.progress_by = TaskContext::next_progress_ts();
-								break;
-							}
-							case masterworker::NotifyProgressRequest::PROGRESS_COMPLETED: {
-								master_.assigned_tasks.erase(task_id);
-								break;
-							}
-							case masterworker::NotifyProgressRequest::PROGRESS_FAILED: {
-								master_.requeue_task(task_id);
-								break;
-							}
-							default: {
-								std::cerr << "Worker " << worker_id << " passed unknown progress " << progress_type << std::endl;
-								status = grpc::Status::UNIMPLEMENTED;
-							}
+						} else {
+							notify_valid_progress(&action, &status, task_id, worker_id, progress_type, assigned_task);
 						}
 					}
+					response->set_action(action);
 					return status;
 				}
 			private:
+				Master& master_;
 				masterworker::Task NoneTask() {
 					masterworker::Task task;
 					task.set_task_type(masterworker::Task::TASK_TYPE_NONE);
 					return task;
 				}
-				Master& master_;
+				/** helper logic for NotifyProgress */
+				void notify_valid_progress(
+					masterworker::NotifyProgressResponse::Action* action, 
+					grpc::Status* status, 
+					TaskId task_id, std::string& worker_id, masterworker::NotifyProgressRequest::Progress progress_type, TaskContext& assigned_task
+				) {
+					switch (progress_type) {
+						case masterworker::NotifyProgressRequest::PROGRESS_UNSPECIFIED: {
+							std::cerr << "Warning: worker " << worker_id << " passed unspecified progress" << std::endl;
+							break;
+						}
+						case masterworker::NotifyProgressRequest::PROGRESS_WORKING: {
+							assigned_task.progress_by = TaskContext::next_progress_ts();
+							break;
+						}
+						case masterworker::NotifyProgressRequest::PROGRESS_COMPLETED: {
+							master_.assigned_tasks.erase(task_id);
+							break;
+						}
+						case masterworker::NotifyProgressRequest::PROGRESS_FAILED: {
+							master_.requeue_assigned_task(task_id);
+							break;
+						}
+						default: {
+							std::cerr << "Worker " << worker_id << " passed unknown progress " << progress_type << std::endl;
+							*action = masterworker::NotifyProgressResponse::ACTION_UNSPECIFIED;
+							*status = grpc::Status::UNIMPLEMENTED;
+						}
+					}
+				}
 		};
 		std::map<TaskId, masterworker::Task> tasks;
 		std::map<TaskId, TaskContext> assigned_tasks;
@@ -153,6 +166,23 @@ class Master {
 				std::lock_guard<std::mutex> lock(mtx_);
 				server_.reset();
 			}
+		}
+
+		/** 
+		 * Requeues a task from the assigned_tasks map back to the queing tasks map.
+		 * Assumes caller has ownership of the mutex.
+		 * @returns false if task_id not found
+		*/
+		bool requeue_assigned_task(TaskId task_id) {
+			if (!assigned_tasks.count(task_id)) {
+				return false;
+			}
+			TaskContext assigned_task = assigned_tasks[task_id];
+			TaskId new_task_id = TaskId::generate_task_id();
+			tasks[new_task_id] = assigned_task.task;
+			assigned_tasks.erase(task_id);
+			// TODO: left off here
+			return true
 		}
 };
 
