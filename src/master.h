@@ -24,11 +24,6 @@ struct TaskContext {
 	static std::chrono::steady_clock::time_point next_progress_ts() {
 		return std::chrono::steady_clock::now() + std::chrono::milliseconds(PROGRESS_PERIOD);
 	}
-	static TaskId generate_task_id() {
-		thread_local std::mt19937_64 rng{std::random_device{}()};
-  		std::uniform_int_distribution<unsigned long> dist(0, 999999999);
-		return dist(rng);
-	}
 };
 
 /* CS6210_TASK: Handle all the bookkeeping that Master is supposed to do.
@@ -56,13 +51,13 @@ class Master {
 					auto worker_id = request->info().id();
 					{
 						std::lock_guard<std::mutex> lock(master_.mtx_);
-						if (master_.tasks.empty()) {
+						if (master_.tasks_.empty()) {
 							task = NoneTask();
 						} else {
-							auto kv = master_.tasks.extract(master_.tasks.begin());
+							auto kv = master_.tasks_.extract(master_.tasks_.begin());
 							auto task_id = kv.key();
 							task = kv.mapped();
-							master_.assigned_tasks[task_id] = TaskContext(worker_id, task);
+							master_.assigned_tasks_[task_id] = TaskContext(worker_id, task);
 						}
 					}
 					*response->mutable_task() = task;
@@ -79,27 +74,52 @@ class Master {
 					3c. if COMPLETED --> remove task from assigned
 					3d. if FAILED --> re-enque task into tasks + log
 					*/
-					masterworker::NotifyProgressResponse::Action action = masterworker::NotifyProgressResponse::ACTION_CONTINUE;
-					grpc::Status status = grpc::Status::OK;
-
 					TaskId task_id = request->task_id();
 					auto worker_id = request->info().id();
 					auto progress_type = request->progress();
 					{
 						std::lock_guard<std::mutex> lock(master_.mtx_);
-						if (!master_.assigned_tasks.count(task_id)) {
-							action = masterworker::NotifyProgressResponse::ACTION_STOP;
+						if (!master_.assigned_tasks_.count(task_id)) {
+							response->set_action(masterworker::NotifyProgressResponse::ACTION_STOP);
+							return grpc::Status::OK;
 						}
-						auto& assigned_task = master_.assigned_tasks[task_id];
+
+						auto& assigned_task = master_.assigned_tasks_[task_id];
 						if (assigned_task.worker_id != worker_id) {
 							std::cerr << "Worker " << worker_id << " attempted to update a task not assigned to them." << std::endl;
-							action = masterworker::NotifyProgressResponse::ACTION_STOP;
-						} else {
-							notify_valid_progress(&action, &status, task_id, worker_id, progress_type, assigned_task);
+							response->set_action(masterworker::NotifyProgressResponse::ACTION_STOP);
+							return grpc::Status::OK;
+						} 
+						
+						masterworker::NotifyProgressResponse::Action action = masterworker::NotifyProgressResponse::ACTION_CONTINUE;
+						grpc::Status status = grpc::Status::OK;
+						switch (progress_type) {
+							case masterworker::NotifyProgressRequest::PROGRESS_UNSPECIFIED: {
+								std::cerr << "Warning: worker " << worker_id << " passed unspecified progress" << std::endl;
+								break;
+							}
+							case masterworker::NotifyProgressRequest::PROGRESS_WORKING: {
+								assigned_task.progress_by = TaskContext::next_progress_ts();
+								break;
+							}
+							case masterworker::NotifyProgressRequest::PROGRESS_COMPLETED: {
+								master_.assigned_tasks_.erase(task_id);
+								break;
+							}
+							case masterworker::NotifyProgressRequest::PROGRESS_FAILED: {
+								master_.requeue_assigned_task(task_id);
+								action = masterworker::NotifyProgressResponse::ACTION_STOP;
+								break;
+							}
+							default: {
+								std::cerr << "Worker " << worker_id << " passed unknown progress " << progress_type << std::endl;
+								action = masterworker::NotifyProgressResponse::ACTION_UNSPECIFIED;
+								status = grpc::Status(grpc::StatusCode::UNIMPLEMENTED, "Unknown progress type");
+							}
+							response->set_action(action);
+							return status;
 						}
 					}
-					response->set_action(action);
-					return status;
 				}
 			private:
 				Master& master_;
@@ -114,58 +134,34 @@ class Master {
 					grpc::Status* status, 
 					TaskId task_id, std::string& worker_id, masterworker::NotifyProgressRequest::Progress progress_type, TaskContext& assigned_task
 				) {
-					switch (progress_type) {
-						case masterworker::NotifyProgressRequest::PROGRESS_UNSPECIFIED: {
-							std::cerr << "Warning: worker " << worker_id << " passed unspecified progress" << std::endl;
-							break;
-						}
-						case masterworker::NotifyProgressRequest::PROGRESS_WORKING: {
-							assigned_task.progress_by = TaskContext::next_progress_ts();
-							break;
-						}
-						case masterworker::NotifyProgressRequest::PROGRESS_COMPLETED: {
-							master_.assigned_tasks.erase(task_id);
-							break;
-						}
-						case masterworker::NotifyProgressRequest::PROGRESS_FAILED: {
-							master_.requeue_assigned_task(task_id);
-							break;
-						}
-						default: {
-							std::cerr << "Worker " << worker_id << " passed unknown progress " << progress_type << std::endl;
-							*action = masterworker::NotifyProgressResponse::ACTION_UNSPECIFIED;
-							*status = grpc::Status::UNIMPLEMENTED;
-						}
-					}
+					
 				}
 		};
-		std::map<TaskId, masterworker::Task> tasks;
-		std::map<TaskId, TaskContext> assigned_tasks;
+		
+		// initialization fields
+		const MapReduceSpec& mr_spec_;
+		const std::vector<FileShard>& file_shards_;
+		
+		// runtime data structures
+		std::map<TaskId, masterworker::Task> tasks_;
+		std::map<TaskId, TaskContext> assigned_tasks_;
 		std::mutex mtx_;
+		std::unique_ptr<MasterServerImpl> service_;
 		std::unique_ptr<grpc::Server> server_;
 
-		/** Should be handled on a separate thread to allow for closing. */
-		void RunServer() {
-			MasterServerImpl service(*this);
+		/** Starts server on grpc-managed thread. Reference server_ field to shutdown. */
+		bool StartServer() {
+			service_ = std::make_unique<MasterServerImpl>(*this);
 			grpc::ServerBuilder builder;
 			builder.AddListeningPort(std::string(MASTER_HOST), grpc::InsecureServerCredentials());
-			builder.RegisterService(&service);
-			auto server = builder.BuildAndStart();
-			if (!server) {
-				throw std::runtime_error("Failed to start Master server on " + std::string(MASTER_HOST));
-			}
+			builder.RegisterService(service_.get());
 
-			{
-				std::lock_guard<std::mutex> lock(mtx_);
-				server_ = std::move(server);
+			server_ = builder.BuildAndStart();
+			if (!server_) {
+				std::cerr << "Failed to start Master server on " << MASTER_HOST << std::endl;
+				return false;
 			}
-
-			server_->Wait();
-
-			{
-				std::lock_guard<std::mutex> lock(mtx_);
-				server_.reset();
-			}
+			return true;
 		}
 
 		/** 
@@ -174,21 +170,29 @@ class Master {
 		 * @returns false if task_id not found
 		*/
 		bool requeue_assigned_task(TaskId task_id) {
-			auto kv = assigned_tasks.find(task_id);
-			if (kv == assigned_tasks.end()) {
+			auto kv = assigned_tasks_.find(task_id);
+			if (kv == assigned_tasks_.end()) {
 				return false;
 			}
-			TaskId new_task_id = TaskId::generate_task_id();
-			tasks[new_task_id] = kv->second.task;
-			assigned_tasks.erase(kv);
-			return true
+			TaskId new_task_id = generate_task_id();
+			kv->second.task.set_id(new_task_id);
+			tasks_[new_task_id] = kv->second.task;
+			assigned_tasks_.erase(kv);
+			return true;
+		}
+
+		std::atomic<TaskId> task_counter_{100};
+		TaskId generate_task_id() {
+			TaskId id = task_counter_.fetch_add(1);
+			return id;
 		}
 };
 
 
 /* CS6210_TASK: This is all the information your master will get from the framework.
 	You can populate your other class data members here if you want */
-Master::Master(const MapReduceSpec& mr_spec, const std::vector<FileShard>& file_shards) {
+Master::Master(const MapReduceSpec& mr_spec, const std::vector<FileShard>& file_shards) :
+	mr_spec_(mr_spec), file_shards_(file_shards) {
 	/*
 	Outline:
 	1. initialize a task queue to track what tasks have yet to be assigned; tracked by task.id
@@ -211,5 +215,20 @@ bool Master::run() {
 	5. continue until all tasks (tasks + assigned) is empty
 	6. done
 	*/
+	
+	// TODO: generate and add map tasks
+
+	if (!StartServer()) {
+		return false;
+	}
+	
+	// TODO: tick by PROGRESS_PERIOD until assigned_tasks + tasks are empty
+
+	// TODO: generate and add reduce tasks
+
+	// TODO: tick by PROGRESS_PERIOD until assigned_tasks + tasks are empty
+
+	// TODO: end server
+	server_->Shutdown();
 	return true;
 }
