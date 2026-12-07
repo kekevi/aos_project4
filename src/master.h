@@ -174,14 +174,13 @@ class Master {
 		 * @returns false if task_id not found
 		*/
 		bool requeue_assigned_task(TaskId task_id) {
-			if (!assigned_tasks.count(task_id)) {
+			auto kv = assigned_tasks.find(task_id);
+			if (kv == assigned_tasks.end()) {
 				return false;
 			}
-			TaskContext assigned_task = assigned_tasks[task_id];
 			TaskId new_task_id = TaskId::generate_task_id();
-			tasks[new_task_id] = assigned_task.task;
-			assigned_tasks.erase(task_id);
-			// TODO: left off here
+			tasks[new_task_id] = kv->second.task;
+			assigned_tasks.erase(kv);
 			return true
 		}
 };
