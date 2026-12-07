@@ -4,6 +4,7 @@
 #include <string>
 #include <iostream>
 #include "mapreduce_spec.h"
+#include "masterworker.pb.h"
 
 using std::string;
 namespace fs = std::filesystem;
@@ -16,6 +17,14 @@ struct FileShard {
      string path; // absolute path to a file
      size_t start; // slice start, as byte offset from start of file
      size_t end; // slice end, as byte offset from start of file
+
+     masterworker::FileShard proto_FileShard() const {
+          masterworker::FileShard shard;
+          shard.set_path(this->path);
+          shard.set_start(this->start);
+          shard.set_end(this->end);
+          return shard;
+     }
 };
 
 
