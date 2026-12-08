@@ -23,6 +23,8 @@ def createZippedFile(dirName, requiredFiles):
 
         z.write( "README.md" )
         print('copied README.md')
+        z.write( "ai-logs.pdf" )
+        print('copied ai-logs.pdf')
 
         onlyfiles = ['src/'+ f for f in listdir('src') ]
 
@@ -37,6 +39,7 @@ if __name__ == '__main__':
     print('checking for required files..')
     requiredFiles = [
                     'README.md',\
+                    'ai-logs.pdf',\
                     'src/CMakeLists.txt',\
                     'src/GenerateProtos.cmake',\
                     'src/masterworker.proto',\

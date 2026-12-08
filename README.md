@@ -97,4 +97,4 @@ After running it, I cross-validate the results with this regex: `(?<![^ ,."'\n])
 ## External Resources
 
 - gRPC Examples [on github](https://github.com/grpc/grpc/blob/v1.85.0/examples/cpp/helloworld/greeter_client.cc)
-- Gemini Chat, see [ai-logs.pdf](src/ai-logs.pdf)
+- Gemini Chat, see [ai-logs.pdf](./ai-logs.pdf)
