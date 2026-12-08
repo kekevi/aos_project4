@@ -37,9 +37,10 @@ class Master {
 					auto worker_id = request->info().id();
 					{
 						std::lock_guard<std::mutex> lock(master_.mtx_);
-						if (master_.tasks_.HasPending()) {
+						if (!master_.tasks_.HasPending()) {
 							task = NoneTask();
 						} else {
+							std::cout << "Assigned task to " << worker_id << std::endl;
 							task = master_.tasks_.Assign(worker_id);
 						}
 					}
@@ -115,6 +116,7 @@ class Master {
 		// initialization fields
 		const MapReduceSpec& mr_spec_;
 		const std::vector<FileShard>& file_shards_;
+		std::filesystem::path im_dir_;
 		
 		// runtime data structures
 		TaskQueue tasks_;
@@ -141,12 +143,67 @@ class Master {
 			while (true) {
 				{
 					std::lock_guard<std::mutex> lock(mtx_);
-					tasks_.ReapExpired();
+					size_t n_reaped = tasks_.ReapExpired();
 					if (tasks_.AllDone()) {
 						break;
 					}
+					if (n_reaped > 0) {
+						std::cout << "Reaped " << n_reaped << " tasks that expired." << std::endl;
+					}
 				}
-				std::this_thread::sleep_for(std::chrono::milliseconds(PROGRESS_PERIOD));
+				std::this_thread::sleep_for(std::chrono::milliseconds(PROGRESS_PERIOD_MS));
+			}
+		}
+
+		bool reset_intermediate_directory() {
+			std::error_code ec;
+			std::filesystem::remove_all(im_dir_, ec);
+			if (ec) {
+				std::cerr << "Failed to clear '" << im_dir_ << "' due to: " << ec.message() << std::endl;
+				return false;
+			}
+			std::filesystem::create_directories(im_dir_, ec);
+			if (ec) {
+				std::cerr << "Failed to create intermediate directory '" << im_dir_ << "' due to: " << ec.message() << std::endl;
+				return false;
+			}
+			return true;
+		}
+
+		void create_map_tasks() {
+			std::lock_guard<std::mutex> lock(mtx_);
+			// TODO: add multiple shards to a task
+			for (size_t i = 0; i < file_shards_.size(); ++i) {
+				const FileShard& shard = file_shards_[i];
+
+				masterworker::Task task;
+				task.set_timeout_ms(DEFAULT_TASK_TIMEOUT_MS);
+				task.set_task_name(mr_spec_.user_id);
+				task.set_task_type(masterworker::Task::TASK_TYPE_MAP);
+				auto* map_args = task.mutable_map_args();
+				map_args->set_map_id(i);
+				map_args->set_n_reducers(mr_spec_.n_output_files);
+				map_args->set_intermediate_directory(im_dir_.string());
+				*map_args->add_file_shards() = shard.proto_FileShard();
+
+				tasks_.AddTask(std::move(task));
+			}
+		}
+
+		void create_reduce_tasks() {
+			std::lock_guard<std::mutex> lock(mtx_);
+			for (size_t i = 0; i < mr_spec_.n_output_files; ++i) {
+				masterworker::Task task;
+				task.set_timeout_ms(DEFAULT_TASK_TIMEOUT_MS);
+				task.set_task_name(mr_spec_.user_id);
+				task.set_task_type(masterworker::Task::TASK_TYPE_REDUCE);
+				auto* reduce_args = task.mutable_reduce_args();
+				reduce_args->set_reduce_id(i);
+				reduce_args->set_n_shards(file_shards_.size()); // TODO: add multiple shards to a task
+				reduce_args->set_out_directory(mr_spec_.output_dir);
+				reduce_args->set_intermediate_directory(im_dir_.string());
+
+				tasks_.AddTask(std::move(task));
 			}
 		}
 };
@@ -162,6 +219,7 @@ Master::Master(const MapReduceSpec& mr_spec, const std::vector<FileShard>& file_
 	2. initialize a list of tasks stored in a map
 	3. will have to use a mutex when messing with it
 	*/
+	im_dir_ = std::filesystem::absolute(std::filesystem::path(mr_spec_.output_dir)) / INTERMEDIATE_SUB_DIR;
 }
 
 
@@ -178,36 +236,24 @@ bool Master::run() {
 	5. continue until all tasks (tasks + assigned) is empty
 	6. done
 	*/
+	std::cout << "Master::run() started" << std::endl;
 	
 	// generate and add map tasks
-	std::lock_guard<std::mutex> lock(mtx_);
-	for (size_t i = 0; i < file_shards_.size(); ++i) {
-		const FileShard& shard = file_shards_[i];
-
-		masterworker::Task task;
-		task.set_task_type(masterworker::Task::TASK_TYPE_MAP);
-
-		// Populate map-specific fields on `task` to match your .proto definition, e.g.:
-		auto* map_args = task.mutable_map_args();
-		map_args->set_map_id(i);
-		map_args->set_n_reducers(mr_spec_.n_output_files);
-		map_args->set_intermediate_directory(INTERMEDIATE_DIR);
-		*map_args->add_file_shards() = shard.proto_FileShard();
-
-		tasks_.AddTask(std::move(task));
-	}
+	reset_intermediate_directory();
+	create_map_tasks();
 
 	if (!StartServer()) {
 		return false;
 	}
-	
+	std::cout << "Master::run() server started" << std::endl;
+
 	tick_until_done();
 	std::cout << "Finished all map tasks" << std::endl;
-
-	// TODO: generate and add reduce tasks
-
-	// tick_until_done();
-	// std::cout << "Finished all reduce tasks" << std::endl;
+	
+	create_reduce_tasks();
+	tick_until_done();
+	std::cout << "Finished all reduce tasks" << std::endl;
+	std::filesystem::remove_all(im_dir_); // delete intermediate folder completely (required by description.md)
 
 	server_->Shutdown();
 	return true;

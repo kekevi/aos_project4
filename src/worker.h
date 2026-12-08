@@ -26,11 +26,11 @@ class MasterClient {
 		masterworker::Task GetTask(const std::string& worker_id) {
 			auto info = build_worker_info(worker_id);
 			masterworker::GetTaskRequest req;
-			req.set_allocated_info(&info);
+			req.mutable_info()->set_id(worker_id);
 
 			masterworker::GetTaskResponse res;
-			auto context = build_context().get();
-			grpc::Status status = stub_->GetTask(context, req, &res);
+			auto context = build_context();
+			grpc::Status status = stub_->GetTask(context.get(), req, &res);
 
 			if (status.ok()) {
 				return res.task();
@@ -47,13 +47,19 @@ class MasterClient {
 		) {
 			auto info = build_worker_info(worker_id);
 			masterworker::NotifyProgressRequest req;
-			req.set_allocated_info(&info);
+			req.mutable_info()->set_id(worker_id);
 			req.set_task_id(task_id);
 			req.set_progress(progress);
 
 			masterworker::NotifyProgressResponse res;
-			auto context = build_context().get();
-			grpc::Status status = stub_->NotifyProgress(context, req, &res);
+			auto context = build_context();
+			grpc::Status status;
+			try {
+				status = stub_->NotifyProgress(context.get(), req, &res);
+			} catch (std::exception& e) {
+				std::cerr << "Failed to NotifyProgress due to: " << e.what() << ". Assuming stop action." << std::endl;
+				return masterworker::NotifyProgressResponse::ACTION_STOP;
+			}
 
 			if (status.ok()) {
 				return res.action();
@@ -76,6 +82,7 @@ class MasterClient {
 
 		std::unique_ptr<grpc::ClientContext> build_context() {
 			auto ctx = std::make_unique<grpc::ClientContext>();
+			ctx.get()->set_deadline(std::chrono::system_clock::now() + std::chrono::milliseconds(RPC_TIMEOUT_MS));
 			return ctx;
 		}
 };
@@ -96,6 +103,7 @@ class Worker {
 		/* NOW you can add below, data members and member functions as per the need of your implementation*/
 		std::string worker_id_;
 		MasterClient client_;
+
 		enum class Completion {
 			Running,
 			Succeeded,
@@ -137,7 +145,14 @@ bool Worker::run() {
 		- handles timeout logic for killing child thread if it takes too long
 	*/
 	while (true) {
-		auto task = client_.GetTask(worker_id_);
+		masterworker::Task task;
+		try {
+			task = client_.GetTask(worker_id_);
+		} catch (const std::exception& e) {
+			std::cerr << "Master unreachable due to:" << e.what() << ". Retrying..." << std::endl;
+			random_sleep_ms(WORKER_RECONNECT_MS, WORKER_RECONNECT_MS);
+			continue;
+		}
 		auto task_type = task.task_type();
 		
 		switch (task_type) {
@@ -164,6 +179,7 @@ bool Worker::run() {
 }
 
 void Worker::notify_progress(const masterworker::Task& task, const std::atomic<Completion>& complete, std::atomic<bool>& terminate) {
+	// TODO: add outline
 	const bool has_timeout = task.timeout_ms() > 0;
 	const auto timeout_ts = std::chrono::steady_clock::now() + std::chrono::milliseconds(task.timeout_ms());
 
@@ -191,7 +207,7 @@ void Worker::notify_progress(const masterworker::Task& task, const std::atomic<C
 			response = client_.NotifyProgress(worker_id_, task.id(), masterworker::NotifyProgressRequest::PROGRESS_FAILED);
 		}
 		// TODO: potential race condition between termination and completion happening at same time
-		std::cout << "Task " << task.id() << "completed with action response " << response << std::endl;
+		std::cout << "Task " << task.id() << " completed with action response " << response << std::endl;
 	}
 }
 
@@ -223,17 +239,16 @@ std::thread Worker::spawn_execution_thread(const masterworker::Task& task, std::
 
 void Worker::run_map_task(const masterworker::Task& task, const std::atomic<bool>& terminate) {
 	const auto& map_args = task.map_args();
-	const int64_t map_id = map_args.map_id();
-	const int64_t n_reducers = map_args.n_reducers();
-	const std::string& intermediate_directory = map_args.intermediate_directory();
+	const auto map_id = map_args.map_id();
+	const auto n_reducers = map_args.n_reducers();
+	const auto& intermediate_directory = map_args.intermediate_directory();
 
 	auto mapper = get_mapper_from_task_factory(task.task_name());
 	if (!mapper) {
 		throw std::runtime_error("No mapper defined for name '" + task.task_name() + "'");
 	}
 
-	BaseMapperInternal base_mapper(map_id, n_reducers, intermediate_directory);
-	mapper->impl_ = &base_mapper;
+	mapper->impl_->Init(map_id, n_reducers, intermediate_directory);
 
 	for (const auto& shard : map_args.file_shards()) {
 		if (terminate.load(std::memory_order_acquire)) {
@@ -259,14 +274,71 @@ void Worker::run_map_task(const masterworker::Task& task, const std::atomic<bool
 	}
 
 	if (!terminate.load(std::memory_order_acquire)) {
-		base_mapper.flush();
+		mapper->impl_->flush();
 	}
-	mapper->impl_ = nullptr;
 }
 
 void Worker::run_reduce_task(const masterworker::Task& task, const std::atomic<bool>& terminate) {
-	auto reducer = get_reducer_from_task_factory("cs6210");
-	reducer->reduce("dummy", std::vector<std::string>({"1", "1"}));
+	const auto& reduce_args = task.reduce_args();
+	const auto reduce_id = reduce_args.reduce_id();
+	const auto n_shards = reduce_args.n_shards();
+	const auto& out_directory = reduce_args.out_directory();
+	const auto& intermediate_directory = reduce_args.intermediate_directory();
+
+	auto reducer = get_reducer_from_task_factory(task.task_name());
+	if (!reducer) {
+		throw std::runtime_error("No reducer defined for name '" + task.task_name() + "'");
+	}
+
+	// get all the im_files
+	std::vector<std::string> im_files;
+	for (size_t i = 0; i < n_shards; i++) {
+		im_files.push_back(std::filesystem::path(intermediate_directory) / ("m" + std::to_string(i) + "_r" + std::to_string(reduce_id)));
+	}
+
+	// read all im_files to list of values for each key
+	std::map<std::string, std::vector<std::string>> grouped_values; // apparently this is kept sorted
+	for (const auto& im_file : im_files) {
+		if (terminate.load(std::memory_order_acquire)) {
+			break; 
+		}
+
+		std::ifstream file(im_file, std::ios::in | std::ios::binary);
+		if (!file.is_open()) {
+			throw std::runtime_error("Failed to open intermediate file: " + im_file);
+		}
+
+		std::string line;
+		while (std::getline(file, line)) {
+			if (!line.empty() && line.back() == '\r') { // removing potential \r newlines
+				line.pop_back();
+			}
+			if (line.empty()) {
+				continue;
+			}
+
+			const size_t sep_pos = line.find('\t');
+			if (sep_pos == std::string::npos) {
+				throw std::runtime_error("Malformed intermediate file line: " + line);
+			}
+
+			std::string key = line.substr(0, sep_pos);
+			std::string val = line.substr(sep_pos+1);
+			grouped_values[std::move(key)].push_back(std::move(val));
+		}
+	}
+
+	reducer->impl_->Init(reduce_id, out_directory); // init later as only reduce calls need it
+	for (const auto& [key, values] : grouped_values) {
+		if (terminate.load(std::memory_order_acquire)) {
+			return;
+		}
+		reducer->reduce(key, values);
+	}
+
+	if (!terminate.load(std::memory_order_acquire)) {
+		reducer->impl_->flush();
+	}
 }
 
 
@@ -275,6 +347,5 @@ void Worker::run_reduce_task(const masterworker::Task& task, const std::atomic<b
 static inline void random_sleep_ms(unsigned long min_ms, unsigned long max_ms) {
 	thread_local std::mt19937_64 rng{std::random_device{}()};
   	std::uniform_int_distribution<unsigned long> dist(min_ms, max_ms);
-
   	std::this_thread::sleep_for(std::chrono::milliseconds(dist(rng)));
 }

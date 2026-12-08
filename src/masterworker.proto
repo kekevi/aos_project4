@@ -86,6 +86,7 @@ message ReduceArgs {
   uint64 reduce_id = 1;
   uint64 n_shards = 2;
   string out_directory = 3;
+  string intermediate_directory = 4;
 }
 
 // TODO: ensure there are no off-by-1 errors

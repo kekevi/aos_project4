@@ -17,7 +17,7 @@ struct TaskContext {
 	TaskContext(std::string worker_id, masterworker::Task task) : worker_id(worker_id), task(task), progress_by(next_progress_ts()) {}
 	TaskContext(std::string worker_id, masterworker::Task task, std::chrono::steady_clock::time_point initial_exp) : worker_id(worker_id), task(task), progress_by(initial_exp) {}
 	static std::chrono::steady_clock::time_point next_progress_ts() {
-		return std::chrono::steady_clock::now() + std::chrono::milliseconds(PROGRESS_PERIOD);
+		return std::chrono::steady_clock::now() + std::chrono::milliseconds(PROGRESS_PERIOD_MS);
 	}
 };
 
