@@ -264,11 +264,14 @@ void Worker::run_map_task(const masterworker::Task& task, const std::atomic<bool
 			file.seekg(shard.start(), std::ios::beg);
 		}
 
+		size_t pos = shard.start();
 		std::string line;
-		while (std::getline(file, line)) {
-			if (!line.empty() && line.back() == '\r') { // handle \r\n case, assuming file_shard.h did not
-				line.pop_back();
+		while (pos < shard.end() && std::getline(file, line)) {
+			if (terminate.load(std::memory_order_acquire)) {
+				break; 
 			}
+			pos += line.size() + 1;   // count the '\n' before any '\r' stripping
+			if (!line.empty() && line.back() == '\r') line.pop_back();
 			mapper->map(line);
 		}
 	}
@@ -328,6 +331,9 @@ void Worker::run_reduce_task(const masterworker::Task& task, const std::atomic<b
 		}
 	}
 
+	if (terminate.load(std::memory_order_acquire)) {
+		return;
+	}
 	reducer->impl_->Init(reduce_id, out_directory); // init later as only reduce calls need it
 	for (const auto& [key, values] : grouped_values) {
 		if (terminate.load(std::memory_order_acquire)) {

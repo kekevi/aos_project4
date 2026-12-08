@@ -114,6 +114,16 @@ static size_t find_newline_before(const size_t bytes, const string& file, const 
           cursor = chunk_start;
      }
      
-     std::cerr << "WARNING: No newline found in slice of size " << bytes << ". This may cause errors!" << std::endl;
-     return slice_end;
+     std::cerr << "WARNING: No newline found in slice of size " << bytes << ". Extending slice to end of line." << std::endl;
+     stream.clear();
+     stream.seekg(slice_end, std::ios::beg);
+     size_t pos = slice_end;
+     char c;
+     while (stream.get(c)) {
+          if (c == '\n') {
+               return pos;
+          };
+          ++pos;
+     }
+     return file_size;
 }
