@@ -78,6 +78,11 @@ The worker processes must be initalized separately from the user's actual progra
 - The number of map tasks is equal to the number of shards
     - This was done for simplicity, however the proto and the worker logic does support a map task on multiple shards, which is useful if there are many small input files since a shard must be a subset of a file.
 
+- Intermediate directory is within the output directory
+    - Chosen since output directory needs to be accessible
+    - Master is responsible for setting it up and clearing it at the end
+    - Allows for not only the intermediate files, but also allows for temp intermediate files in case tasks need to be restarted (like with slow workers)
+
 ## Testing
 
 No unit tests were created. I began in-depth testing after implementing the mapper logic to validate the communication between worker and master processes. 
@@ -93,6 +98,8 @@ input_files=../test/input/testdata_1.txt,../test/input/testdata_2.txt,../test/in
 to make it simpler to launch, and I started two separate worker processes on my local machine (via a Dockerfile).
 
 After running it, I cross-validate the results with this regex: `(?<![^ ,."'\n])Athens(?![^ ,."'\r\n])`. Where `Athens` is the key that I actually wanted to test.
+
+This gave me a working version of the code, as validated by the Gradescope auto-grader. I then simulated slow Workers by using my `random_sleep_ms` helper function within the Worker's execution thread. After running a few times, I made sure the results matched.
 
 ## External Resources
 

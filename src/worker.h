@@ -213,6 +213,7 @@ void Worker::notify_progress(const masterworker::Task& task, const std::atomic<C
 
 std::thread Worker::spawn_execution_thread(const masterworker::Task& task, std::atomic<Completion>&complete, const std::atomic<bool>& terminate) {
   return std::thread([this, task = std::move(task), &complete, &terminate]() mutable {
+	// random_sleep_ms(10,6000); // uncomment to test slow workers
 	bool ok = false;
 	try {
 		if (task.task_type() == masterworker::Task::TASK_TYPE_MAP) {
@@ -248,7 +249,7 @@ void Worker::run_map_task(const masterworker::Task& task, const std::atomic<bool
 		throw std::runtime_error("No mapper defined for name '" + task.task_name() + "'");
 	}
 
-	mapper->impl_->Init(map_id, n_reducers, intermediate_directory);
+	mapper->impl_->Init(task.id(), map_id, n_reducers, intermediate_directory);
 
 	for (const auto& shard : map_args.file_shards()) {
 		if (terminate.load(std::memory_order_acquire)) {
@@ -277,7 +278,7 @@ void Worker::run_map_task(const masterworker::Task& task, const std::atomic<bool
 	}
 
 	if (!terminate.load(std::memory_order_acquire)) {
-		mapper->impl_->flush();
+		mapper->impl_->Commit();
 	}
 }
 
@@ -334,7 +335,7 @@ void Worker::run_reduce_task(const masterworker::Task& task, const std::atomic<b
 	if (terminate.load(std::memory_order_acquire)) {
 		return;
 	}
-	reducer->impl_->Init(reduce_id, out_directory); // init later as only reduce calls need it
+	reducer->impl_->Init(task.id(), reduce_id, out_directory); // init later as only reduce calls need it
 	for (const auto& [key, values] : grouped_values) {
 		if (terminate.load(std::memory_order_acquire)) {
 			return;
@@ -343,7 +344,7 @@ void Worker::run_reduce_task(const masterworker::Task& task, const std::atomic<b
 	}
 
 	if (!terminate.load(std::memory_order_acquire)) {
-		reducer->impl_->flush();
+		reducer->impl_->Commit();
 	}
 }
 

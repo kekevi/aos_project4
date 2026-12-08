@@ -25,26 +25,37 @@ struct BaseMapperInternal {
 	void emit(const std::string& key, const std::string& val);
 
 	/* NOW you can add below, data members and member functions as per the need of your implementation*/
-	void Init(unsigned int map_id, unsigned int n_reducers, std::string intermediate_directory) {
+	void Init(int64_t id, unsigned int map_id, unsigned int n_reducers, std::string intermediate_directory) {
 		if (n_reducers <= 0) {
 			throw std::invalid_argument("BaseMapperInternal must have at least one reducer.");
 		}
-		map_id_ = map_id; n_reducers_ = n_reducers; im_dir_ = intermediate_directory;
+		id_ = id; map_id_ = map_id; n_reducers_ = n_reducers; im_dir_ = intermediate_directory;
 		im_streams_.clear();
 
-		std::filesystem::create_directories(im_dir_);
+		// im_dir_ should be made existant by master
 		for (size_t i = 0; i < n_reducers_; i++) {
-			const std::string path = (std::filesystem::path(im_dir_) / ("m" + std::to_string(map_id_) + "_r" + std::to_string(i))).string();
+			const std::string path = im_path(i) + ".t" + std::to_string(id_);
 			im_streams_.emplace_back(path, std::ios::out | std::ios::trunc);
 		}
 	}
 
-	void flush() {
+	/* Call on success to finalize the task's results. */
+	void Commit() {
 		for (auto& stream : im_streams_) {
 			stream.flush();
+			if (!stream) throw std::runtime_error("Write error on intermediate file");
+			stream.close();
+		}
+		for (size_t i = 0; i < n_reducers_; i++) {
+			std::filesystem::rename(im_path(i) + ".t" + std::to_string(id_), im_path(i));
 		}
 	}
 
+	std::string im_path(size_t reducer) const {
+		return (std::filesystem::path(im_dir_) / ("m" + std::to_string(map_id_) + "_r" + std::to_string(reducer))).string();
+	}
+
+	int64_t id_; // to namespace temp files
 	unsigned int map_id_;
 	unsigned int n_reducers_;
 	std::string im_dir_;
@@ -81,26 +92,34 @@ struct BaseReducerInternal {
 		void emit(const std::string& key, const std::string& val);
 
 		/* NOW you can add below, data members and member functions as per the need of your implementation*/
-		void Init(unsigned int reduce_id, std::string out_directory) {
-			reduce_id_ = reduce_id;
+		void Init(int64_t id, unsigned int reduce_id, std::string out_directory) {
+			id_ = id; reduce_id_ = reduce_id; out_directory_ = out_directory;
 			if (out_stream_.is_open()) {
 				out_stream_.close();
 			}
 			out_stream_.clear();
 
-			std::filesystem::create_directories(out_directory);
-			const std::string path = (std::filesystem::path(out_directory) / ("out_" + std::to_string(reduce_id_))).string();
+			// out_directory should be made existant by master
+			const std::string path = out_path() + ".t" + std::to_string(id_);
 			out_stream_.open(path, std::ios::out | std::ios::trunc);
 			if (!out_stream_) {
 				throw std::runtime_error("Failed to open " + path);
 			}
 		}
 
-		void flush() {
+		/* Call on success to finalize the task's results. */
+		void Commit() {
 			out_stream_.flush();
+			std::filesystem::rename(out_path() + ".t" + std::to_string(id_), out_path());
 		}
 
+		std::string out_path() const {
+			return (std::filesystem::path(out_directory_) / ("out_" + std::to_string(reduce_id_))).string();
+		}
+
+		int64_t id_;
 		unsigned int reduce_id_;
+		std::string out_directory_;
 		std::ofstream out_stream_;
 
 };
